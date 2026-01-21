@@ -7,11 +7,13 @@ Routes requests through Lightpanda to render JavaScript before returning HTML.
 import argparse
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import time
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
+from urllib.parse import urljoin, urlparse
 
 # Cache settings
 CACHE_DIR = Path.home() / ".cache" / "js-proxy"
@@ -23,6 +25,7 @@ class JSRenderProxy(BaseHTTPRequestHandler):
     cache_ttl = CACHE_TTL
     timeout = 30
     verbose = False
+    proxy_base = "http://127.0.0.1:8080"  # Set by run_proxy
 
     def log_message(self, format, *args):
         if self.verbose:
@@ -94,7 +97,10 @@ class JSRenderProxy(BaseHTTPRequestHandler):
             self.send_error(502, "Failed to render page")
             return
 
-        # Cache the result
+        # Rewrite URLs to go through proxy
+        html = self.rewrite_urls(html, url)
+
+        # Cache the result (with rewritten URLs)
         if self.use_cache:
             CACHE_DIR.mkdir(parents=True, exist_ok=True)
             cache_file.write_text(html)
@@ -165,6 +171,46 @@ class JSRenderProxy(BaseHTTPRequestHandler):
             pass
         return None
 
+    def rewrite_urls(self, html, base_url):
+        """Rewrite all URLs in HTML to go through the proxy."""
+        parsed_base = urlparse(base_url)
+        base_origin = f"{parsed_base.scheme}://{parsed_base.netloc}"
+
+        def rewrite_url(match):
+            attr = match.group(1)  # href, src, or action
+            quote = match.group(2)  # quote character
+            url = match.group(3)    # the URL
+
+            # Skip javascript:, data:, mailto:, #anchors
+            if url.startswith(('javascript:', 'data:', 'mailto:', '#', '{')):
+                return match.group(0)
+
+            # Skip already-proxied URLs
+            if url.startswith(self.proxy_base):
+                return match.group(0)
+
+            # Convert to absolute URL
+            if url.startswith('//'):
+                # Protocol-relative URL
+                absolute_url = f"{parsed_base.scheme}:{url}"
+            elif url.startswith('/'):
+                # Root-relative URL
+                absolute_url = f"{base_origin}{url}"
+            elif url.startswith(('http://', 'https://')):
+                # Already absolute
+                absolute_url = url
+            else:
+                # Relative URL
+                absolute_url = urljoin(base_url, url)
+
+            # Rewrite to go through proxy
+            proxied_url = f"{self.proxy_base}/{absolute_url}"
+            return f'{attr}={quote}{proxied_url}{quote}'
+
+        # Rewrite href, src, and action attributes
+        pattern = r'(href|src|action)=(["\'])([^"\']*)\2'
+        return re.sub(pattern, rewrite_url, html, flags=re.IGNORECASE)
+
 
 def run_proxy(host='127.0.0.1', port=8080, **kwargs):
     """Start the proxy server"""
@@ -172,6 +218,9 @@ def run_proxy(host='127.0.0.1', port=8080, **kwargs):
     for key, value in kwargs.items():
         if hasattr(JSRenderProxy, key):
             setattr(JSRenderProxy, key, value)
+
+    # Set proxy base URL for URL rewriting
+    JSRenderProxy.proxy_base = f"http://{host}:{port}"
 
     server = HTTPServer((host, port), JSRenderProxy)
     print(f"JS-Rendering Proxy started on http://{host}:{port}")
