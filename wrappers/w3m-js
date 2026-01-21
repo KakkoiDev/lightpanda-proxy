@@ -1,0 +1,125 @@
+#!/bin/bash
+# w3m-js: Browse with JavaScript rendering via Lightpanda proxy
+#
+# Usage:
+#   w3m-js https://github.com/user/repo
+#   w3m-js -start-proxy  # Start proxy in background first
+#   w3m-js -stop-proxy   # Stop background proxy
+
+PROXY_HOST="${JS_PROXY_HOST:-127.0.0.1}"
+PROXY_PORT="${JS_PROXY_PORT:-8080}"
+PROXY_URL="http://${PROXY_HOST}:${PROXY_PORT}"
+REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+PID_FILE="/tmp/js-proxy.pid"
+
+start_proxy() {
+    if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+        echo "Proxy already running (PID $(cat "$PID_FILE"))"
+        return 0
+    fi
+
+    echo "Starting JS-rendering proxy on $PROXY_URL..."
+    python3 "$REPO_DIR/proxy.py" --host "$PROXY_HOST" --port "$PROXY_PORT" &
+    echo $! > "$PID_FILE"
+    sleep 1
+
+    if kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+        echo "Proxy started (PID $(cat "$PID_FILE"))"
+    else
+        echo "Failed to start proxy"
+        rm -f "$PID_FILE"
+        return 1
+    fi
+}
+
+stop_proxy() {
+    if [ -f "$PID_FILE" ]; then
+        PID=$(cat "$PID_FILE")
+        if kill -0 "$PID" 2>/dev/null; then
+            kill "$PID"
+            echo "Proxy stopped (PID $PID)"
+        fi
+        rm -f "$PID_FILE"
+    else
+        echo "No proxy running"
+    fi
+}
+
+check_proxy() {
+    curl -s --connect-timeout 1 "$PROXY_URL" >/dev/null 2>&1
+    return $?
+}
+
+usage() {
+    cat <<EOF
+w3m-js - Browse with JavaScript rendering
+
+Usage:
+  w3m-js <url>            Browse URL with JS rendering
+  w3m-js -start-proxy     Start proxy in background
+  w3m-js -stop-proxy      Stop background proxy
+  w3m-js -status          Check proxy status
+  w3m-js -direct <url>    Render URL directly (no w3m, just HTML output)
+
+Environment:
+  JS_PROXY_HOST   Proxy host (default: 127.0.0.1)
+  JS_PROXY_PORT   Proxy port (default: 8080)
+
+Examples:
+  w3m-js https://github.com/anthropics/claude
+  w3m-js -start-proxy && w3m-js https://news.ycombinator.com
+EOF
+}
+
+case "$1" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+    -start-proxy|--start-proxy)
+        start_proxy
+        exit $?
+        ;;
+    -stop-proxy|--stop-proxy)
+        stop_proxy
+        exit 0
+        ;;
+    -status|--status)
+        if check_proxy; then
+            echo "Proxy is running at $PROXY_URL"
+            [ -f "$PID_FILE" ] && echo "PID: $(cat "$PID_FILE")"
+        else
+            echo "Proxy is not running"
+        fi
+        exit 0
+        ;;
+    -direct|--direct)
+        shift
+        URL="$1"
+        if [ -z "$URL" ]; then
+            echo "Error: URL required"
+            exit 1
+        fi
+        # Direct render without w3m
+        LIGHTPANDA="${LIGHTPANDA:-lightpanda}"
+        exec "$LIGHTPANDA" fetch --dump "$URL"
+        ;;
+    "")
+        usage
+        exit 1
+        ;;
+    *)
+        URL="$1"
+        ;;
+esac
+
+# Check if proxy is running, start if not
+if ! check_proxy; then
+    echo "Proxy not running. Starting..."
+    start_proxy || exit 1
+    sleep 0.5
+fi
+
+# Browse via proxy
+# Use the direct URL mode: http://proxy/https://target
+exec w3m "${PROXY_URL}/${URL}"
