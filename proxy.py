@@ -32,10 +32,16 @@ class JSRenderProxy(BaseHTTPRequestHandler):
             super().log_message(format, *args)
 
     def do_GET(self):
-        self.handle_request()
+        try:
+            self.handle_request()
+        except BrokenPipeError:
+            pass  # Client disconnected
 
     def do_POST(self):
-        self.handle_request()
+        try:
+            self.handle_request()
+        except BrokenPipeError:
+            pass  # Client disconnected
 
     def do_CONNECT(self):
         """Handle HTTPS CONNECT tunneling - render via Lightpanda"""
@@ -176,18 +182,17 @@ class JSRenderProxy(BaseHTTPRequestHandler):
         parsed_base = urlparse(base_url)
         base_origin = f"{parsed_base.scheme}://{parsed_base.netloc}"
 
-        def rewrite_url(match):
-            attr = match.group(1)  # href, src, or action
-            quote = match.group(2)  # quote character
-            url = match.group(3)    # the URL
+        def make_proxied_url(url):
+            """Convert a URL to go through the proxy."""
+            url = url.strip()
 
-            # Skip javascript:, data:, mailto:, #anchors
-            if url.startswith(('javascript:', 'data:', 'mailto:', '#', '{')):
-                return match.group(0)
+            # Skip empty, javascript:, data:, mailto:, #anchors, template vars
+            if not url or url.startswith(('javascript:', 'data:', 'mailto:', '#', '{')):
+                return None
 
             # Skip already-proxied URLs
             if url.startswith(self.proxy_base):
-                return match.group(0)
+                return None
 
             # Convert to absolute URL
             if url.startswith('//'):
@@ -203,13 +208,36 @@ class JSRenderProxy(BaseHTTPRequestHandler):
                 # Relative URL
                 absolute_url = urljoin(base_url, url)
 
-            # Rewrite to go through proxy
-            proxied_url = f"{self.proxy_base}/{absolute_url}"
-            return f'{attr}={quote}{proxied_url}{quote}'
+            return f"{self.proxy_base}/{absolute_url}"
 
-        # Rewrite href, src, and action attributes
-        pattern = r'(href|src|action)=(["\'])([^"\']*)\2'
-        return re.sub(pattern, rewrite_url, html, flags=re.IGNORECASE)
+        def rewrite_quoted(match):
+            """Rewrite href/src/action with quoted values."""
+            attr = match.group(1)
+            quote = match.group(2)
+            url = match.group(3)
+            proxied = make_proxied_url(url)
+            if proxied:
+                return f'{attr}={quote}{proxied}{quote}'
+            return match.group(0)
+
+        def rewrite_unquoted(match):
+            """Rewrite href/src/action with unquoted values."""
+            attr = match.group(1)
+            url = match.group(2)
+            proxied = make_proxied_url(url)
+            if proxied:
+                return f'{attr}="{proxied}"'
+            return match.group(0)
+
+        # Rewrite quoted URLs: href="..." or href='...'
+        pattern_quoted = r'(href|src|action)\s*=\s*(["\'])([^"\']*)\2'
+        html = re.sub(pattern_quoted, rewrite_quoted, html, flags=re.IGNORECASE)
+
+        # Rewrite unquoted URLs: href=/path (stop at space or >)
+        pattern_unquoted = r'(href|src|action)\s*=\s*([^\s"\'<>]+)'
+        html = re.sub(pattern_unquoted, rewrite_unquoted, html, flags=re.IGNORECASE)
+
+        return html
 
 
 def run_proxy(host='127.0.0.1', port=8080, **kwargs):
