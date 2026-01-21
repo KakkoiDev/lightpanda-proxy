@@ -20,7 +20,7 @@ Lightpanda is a headless browser designed for AI and automation. It renders Java
 
 ```bash
 # Clone the repository
-git clone https://github.com/YOUR_USERNAME/lightpanda-proxy.git
+git clone https://github.com/KakkoiDev/lightpanda-proxy.git
 cd lightpanda-proxy
 
 # Install Lightpanda binary
