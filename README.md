@@ -33,25 +33,31 @@ export PATH="$HOME/.local/bin:$PATH"
 ## Quick Start
 
 ```bash
+# Install wjs to your PATH
+ln -s "$(pwd)/wrappers/wjs" ~/.local/bin/wjs
+
 # Browse with JS rendering
-./wrappers/w3m-js https://github.com
+wjs https://github.com
+
+# Or just pass a domain - https:// is added automatically
+wjs github.com
 ```
 
 ## Usage
 
-### Option 1: w3m-js wrapper (easiest)
+### Option 1: wjs wrapper (easiest)
 
 ```bash
 # Auto-starts proxy and opens URL
-./wrappers/w3m-js https://github.com/anthropics/claude
+wjs github.com/anthropics/claude
 
 # Manage proxy manually
-./wrappers/w3m-js -start-proxy
-./wrappers/w3m-js -stop-proxy
-./wrappers/w3m-js -status
+wjs -start-proxy
+wjs -stop-proxy
+wjs -status
 
 # Direct render (HTML to stdout, no w3m)
-./wrappers/w3m-js -direct https://example.com
+wjs -direct https://example.com
 ```
 
 ### Option 2: Manual proxy

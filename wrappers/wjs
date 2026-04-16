@@ -9,7 +9,9 @@
 PROXY_HOST="${JS_PROXY_HOST:-127.0.0.1}"
 PROXY_PORT="${JS_PROXY_PORT:-8080}"
 PROXY_URL="http://${PROXY_HOST}:${PROXY_PORT}"
-REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT="$0"
+[ -L "$SCRIPT" ] && SCRIPT="$(readlink "$SCRIPT")"
+REPO_DIR="$(cd "$(dirname "$SCRIPT")/.." && pwd)"
 PID_FILE="/tmp/js-proxy.pid"
 
 start_proxy() {
@@ -110,6 +112,11 @@ case "$1" in
         ;;
     *)
         URL="$1"
+        # Add https:// if no scheme provided
+        case "$URL" in
+            http://*|https://*) ;;
+            *) URL="https://$URL" ;;
+        esac
         ;;
 esac
 
