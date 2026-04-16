@@ -31,6 +31,7 @@ class JSRenderProxy(BaseHTTPRequestHandler):
         if self.verbose:
             super().log_message(format, *args)
 
+
     def do_GET(self):
         try:
             self.handle_request()
@@ -39,9 +40,53 @@ class JSRenderProxy(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            self.handle_request()
+            self.handle_post()
         except BrokenPipeError:
             pass  # Client disconnected
+
+    def handle_post(self):
+        """Forward POST requests via curl since Lightpanda is GET-only."""
+        path = self.path
+
+        if path.startswith('/http://') or path.startswith('/https://'):
+            url = path[1:]
+        elif path.startswith('http://') or path.startswith('https://'):
+            url = path
+        else:
+            host = self.headers.get('Host', '')
+            if host:
+                url = f"http://{host}{path}"
+            else:
+                self.send_error(400, "Cannot determine target URL")
+                return
+
+        content_length = int(self.headers.get('Content-Length', 0))
+        post_data = self.rfile.read(content_length) if content_length > 0 else b''
+        content_type = self.headers.get('Content-Type', 'application/x-www-form-urlencoded')
+
+        try:
+            result = subprocess.run(
+                ['curl', '-sL', '-X', 'POST',
+                 '-H', f'Content-Type: {content_type}',
+                 '-A', 'Mozilla/5.0',
+                 '--data-raw', post_data.decode('utf-8', errors='replace'),
+                 url],
+                capture_output=True,
+                text=True,
+                timeout=15
+            )
+            if result.returncode == 0 and result.stdout:
+                html = self.rewrite_urls(result.stdout, url)
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html; charset=utf-8')
+                self.send_header('Content-Length', str(len(html.encode('utf-8'))))
+                self.end_headers()
+                self.wfile.write(html.encode('utf-8'))
+                return
+        except Exception:
+            pass
+
+        self.send_error(502, "Failed to forward POST request")
 
     def do_CONNECT(self):
         """Handle HTTPS CONNECT tunneling - render via Lightpanda"""
@@ -210,11 +255,31 @@ class JSRenderProxy(BaseHTTPRequestHandler):
 
             return f"{self.proxy_base}/{absolute_url}"
 
+        def make_absolute_url(url):
+            """Convert a relative URL to absolute (no proxy prefix)."""
+            url = url.strip()
+            if not url or url.startswith(('javascript:', 'data:', 'mailto:', '#', '{')):
+                return None
+            if url.startswith(('http://', 'https://')):
+                return None  # already absolute
+            if url.startswith('//'):
+                return f"{parsed_base.scheme}:{url}"
+            elif url.startswith('/'):
+                return f"{base_origin}{url}"
+            else:
+                return urljoin(base_url, url)
+
         def rewrite_quoted(match):
             """Rewrite href/src/action with quoted values."""
             attr = match.group(1)
             quote = match.group(2)
             url = match.group(3)
+            # Form actions: make absolute but don't proxy (let w3m submit directly)
+            if attr.lower() == 'action':
+                absolute = make_absolute_url(url)
+                if absolute:
+                    return f'{attr}={quote}{absolute}{quote}'
+                return match.group(0)
             proxied = make_proxied_url(url)
             if proxied:
                 return f'{attr}={quote}{proxied}{quote}'
@@ -224,6 +289,11 @@ class JSRenderProxy(BaseHTTPRequestHandler):
             """Rewrite href/src/action with unquoted values."""
             attr = match.group(1)
             url = match.group(2)
+            if attr.lower() == 'action':
+                absolute = make_absolute_url(url)
+                if absolute:
+                    return f'{attr}="{absolute}"'
+                return match.group(0)
             proxied = make_proxied_url(url)
             if proxied:
                 return f'{attr}="{proxied}"'
